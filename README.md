@@ -1,13 +1,8 @@
-# See your own agent in Foundry: external-agent traces and evaluations
-
 # Foundry external agent demo
 
 A small Microsoft Agent Framework agent that runs on your own machine, yet shows up in Microsoft Foundry: its runs appear in Foundry's trace view and get scored by Foundry's built-in evaluators. Nothing is hosted in Foundry.
 
 I wanted the smallest honest example of an agent that lives outside Foundry but still gets Foundry's tracing and evaluation.
-
-This is to demonstrate the announcement from #MSIgnite2026 
-https://devblogs.microsoft.com/foundry/whats-new-in-microsoft-foundry-ignite-2026/#external-agent-registration-is-generally-available-(ga)
 
 ## What it does
 
@@ -56,20 +51,83 @@ az login
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | Foundry portal: Manage > Project details > Connected resources, then open the Application Insights resource. Or its Overview page in the Azure portal. |
 | `AGENT_NAME`, `OTEL_AGENT_ID` | Leave the defaults, or choose your own. The traces and the registration must use the same ID. |
 
-## Run
+## Run, and check each step
+
+### 1. Send the emails
 
 ```bash
-python run_emails.py     # 1. sends the five emails through the agent and emits traces
-python register.py       # 2. registers the agent in your Foundry project
+python run_emails.py
 ```
 
-Wait two to five minutes for the telemetry to land, then open **Build > Agents > inbox-triage-demo > Traces** in the Foundry portal.
+It prints five replies, then the agent ID it used.
+
+**Check that the telemetry reached Application Insights.** Wait two to five minutes. In the Azure portal, open your Application Insights resource and choose **Logs**. Use the resource's own Logs page, not the Log Analytics workspace, where table and column names differ.
+
+Did anything arrive?
+
+```
+union requests, dependencies, traces, exceptions
+| where timestamp > ago(1h)
+| summarize count() by itemType
+```
+
+Is it labeled with your agent ID?
+
+```
+dependencies
+| where timestamp > ago(1h)
+| extend agent = tostring(customDimensions["gen_ai.agent.id"])
+| summarize count() by agent
+```
+
+You want a row for `inbox-triage-demo-v1` with a count of **5**, one agent run per email. Rows with a blank agent are the other spans from the same runs (model calls, the tool call, HTTP requests), so they're expected. If the agent column shows a random GUID instead, the agent was created without a fixed ID; pass `id=OTEL_AGENT_ID` when you build it. If the first query is empty, check the connection string and that it belongs to the resource you're querying.
+
+### 2. Register the agent
 
 ```bash
-python evaluate.py       # 3. scores the recorded traces
+python register.py
 ```
 
-The script prints the run status, the pass and fail counts, and a report link. Open the link for the readable per-trace view: the email, the reply, each score and the judge's reasoning.
+It prints `Registered agent : inbox-triage-demo (version 1)` and the OpenTelemetry ID.
+
+**Check that it's live in Foundry.**
+
+1. Open the [Foundry portal](https://ai.azure.com) with the **New Foundry** toggle on, and select your project.
+2. Go to **Build > Agents**. `inbox-triage-demo` should be listed as an external agent.
+3. Open it and select the **Traces** tab. You should see five traces.
+4. Open one trace to see the email going in, the tool call, the reply, and the latency for each step.
+
+If the Traces tab is empty, wait a few more minutes and refresh. If it stays empty, confirm that the registration's ID equals `OTEL_AGENT_ID` and that Application Insights is connected to this same project.
+
+### 3. Evaluate the traces
+
+```bash
+python evaluate.py
+```
+
+**Check the result.** The terminal should show:
+
+```
+Final status : completed
+Result counts: ResultCounts(errored=0, failed=.., passed=.., total=5, skipped=0)
+Report       : https://ai.azure.com/...
+```
+
+- `total=5` means all five traces were found, and `errored=0` means the judge ran on each.
+- Copy the **Report** URL into a browser where you're signed in with an account that can access the project. It opens the run under **Build > Evaluations**.
+- In the report, open any row. You'll see the email, the reply, a score for each evaluator, and the judge's written reason. A good sign is that the reasons mention the actual email: the company, the problem it describes.
+
+Scores run from 1 to 5, and the default pass mark is 3. They are the judge's opinion of each reply against what the sender asked, not a check that the category was right.
+
+If `total=0`, no traces were found for the agent ID in the lookback window (`TRACE_LOOKBACK_HOURS`, default 2). If scores are empty or `errored` is above zero, check that message content was recorded and that the project's managed identity has **Reader** on the Application Insights resource.
+
+### At a glance
+
+| Step | Success looks like | Where to look |
+| --- | --- | --- |
+| 1. Send | `inbox-triage-demo-v1` with count 5 | Application Insights > Logs |
+| 2. Register | Agent listed, five traces visible | Foundry portal > Build > Agents > Traces |
+| 3. Evaluate | `completed`, `total=5`, `errored=0`, scores and reasons per row | Terminal, then the Report URL |
 
 ## Files
 
@@ -85,4 +143,5 @@ The script prints the run status, the pass and fail counts, and a report link. O
 ## Notes
 
 - The emails are synthetic. Prompts and replies are recorded on the spans so the evaluators can read them, so don't point this at real customer data.
+- External-agent registration and trace evaluation are labeled preview in parts of Microsoft's documentation, so APIs and behavior may change.
 - You may see a `DeprecationWarning` about the Evals API from the OpenAI client library while evaluating. The evaluation itself runs against Foundry's endpoint.
