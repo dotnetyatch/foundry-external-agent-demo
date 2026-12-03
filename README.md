@@ -82,6 +82,28 @@ dependencies
 
 You want a row for `inbox-triage-demo-v1` with a count of **5**, one agent run per email. Rows with a blank agent are the other spans from the same runs (model calls, the tool call, HTTP requests), so they're expected. If the agent column shows a random GUID instead, the agent was created without a fixed ID; pass `id=OTEL_AGENT_ID` when you build it. If the first query is empty, check the connection string and that it belongs to the resource you're querying.
 
+![Application Insights query showing the agent ID inbox-triage-demo-v1 with a count of 5](docs/images/01-app-insights-agent-id.png)
+
+*The second query: five agent runs carry the agent ID. The blank row is the other spans from the same runs.*
+
+Is the message content recorded? The evaluators read it, so check:
+
+```
+dependencies
+| where timestamp > ago(24h)
+| where tostring(customDimensions["gen_ai.agent.id"]) == "inbox-triage-demo-v1"
+| project timestamp, name,
+          op = tostring(customDimensions["gen_ai.operation.name"]),
+          hasInput = isnotempty(customDimensions["gen_ai.input.messages"]),
+          hasOutput = isnotempty(customDimensions["gen_ai.output.messages"])
+```
+
+You want five `invoke_agent` rows with `hasInput` and `hasOutput` both `true`.
+
+![Five invoke_agent spans, each with its input and output messages recorded](docs/images/02-agent-invocations.png)
+
+*Five `invoke_agent` spans, one per email, each with its input and output recorded.*
+
 ### 2. Register the agent
 
 ```bash
@@ -93,11 +115,16 @@ It prints `Registered agent : inbox-triage-demo (version 1)` and the OpenTelemet
 **Check that it's live in Foundry.**
 
 1. Open the [Foundry portal](https://ai.azure.com) with the **New Foundry** toggle on, and select your project.
-2. Go to **Build > Agents**. `inbox-triage-demo` should be listed as an external agent.
+2. Go to **Build > Agents**. `inbox-triage-demo` should be listed with type **External** and status **Running**.
 3. Open it and select the **Traces** tab. You should see five traces.
 4. Open one trace to see the email going in, the tool call, the reply, and the latency for each step.
 
 If the Traces tab is empty, wait a few more minutes and refresh. If it stays empty, confirm that the registration's ID equals `OTEL_AGENT_ID` and that Application Insights is connected to this same project.
+
+![The Agents page in the Foundry portal listing inbox-triage-demo with type External and status Running](docs/images/03-registered-agent.png)
+
+*The registered agent under Build > Agents: type External, status Running.*
+
 
 ### 3. Evaluate the traces
 
@@ -118,6 +145,11 @@ Report       : https://ai.azure.com/...
 - In the report, open any row. You'll see the email, the reply, a score for each evaluator, and the judge's written reason. A good sign is that the reasons mention the actual email: the company, the problem it describes.
 
 Scores run from 1 to 5, and the default pass mark is 3. They are the judge's opinion of each reply against what the sender asked, not a check that the category was right.
+
+![The evaluation run page: status Completed, agent ID inbox-triage-demo-v1, and the pass rate for coherence and intent resolution](docs/images/04-evaluation-run.png)
+
+*The run page: status, the agent ID, and a pass rate per evaluator. Here 2 of 5 traces passed coherence and 1 of 5 passed intent resolution. This agent only classifies, and the judge asks whether the sender's request was addressed.*
+
 
 If `total=0`, no traces were found for the agent ID in the lookback window (`TRACE_LOOKBACK_HOURS`, default 2). If scores are empty or `errored` is above zero, check that message content was recorded and that the project's managed identity has **Reader** on the Application Insights resource.
 
